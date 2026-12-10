@@ -9,7 +9,7 @@
 
 import unittest
 from dronecan import transport
-from dronecan.dsdl import parser
+from dronecan.dsdl import parser, crc16_from_bytes
 from dronecan import uavcan
 
 class TestBitsFromBytes(unittest.TestCase):
@@ -645,6 +645,80 @@ class TestFloats(unittest.TestCase):
         a.value = float('-inf')
         print(a.value)
         self.assertEqual(str(a.value), '-inf')
+
+
+class TestTransferFrames(unittest.TestCase):
+    # All single-frame sizes and three 63-byte cycles of multi-frame sizes, so the last
+    # frame takes every length it can; at 62, 123, 186 and 249 it holds 62 bytes before
+    # its tail byte
+    SIZES = range(64 + 3 * 63)
+    # Data lengths a CAN FD DLC can express
+    CANFD_LENGTHS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
+    CRC_SEED = 0x1234
+
+    def make_frames(self, size, canfd):
+        payload = bytes(bytearray((i * 7 + 1) & 0xFF for i in range(size)))
+        transfer = transport.Transfer(transfer_id=size % 32, source_node_id=42, canfd=canfd)
+        transfer.payload = payload
+        transfer.data_type_id = 20000
+        transfer.data_type_crc = self.CRC_SEED
+        frames = transfer.to_frames()
+        # The frames' data without the tail bytes, less the transfer CRC of a multi-frame transfer
+        data = bytearray(b''.join(bytes(f.bytes[:-1]) for f in frames))
+        crc = None
+        if len(frames) > 1:
+            crc, data = data[0] | (data[1] << 8), data[2:]
+        return payload, [len(f.bytes) for f in frames], crc, data
+
+    def test_canfd_last_frame_padded_to_next_valid_length(self):
+        for size in self.SIZES:
+            payload, lengths, crc, data = self.make_frames(size, canfd=True)
+            padding = data[size:]
+            self.assertEqual(len(lengths), 1 if size <= 63 else (size + 2 + 62) // 63, size)
+            self.assertEqual(lengths[:-1], [64] * (len(lengths) - 1), size)
+            self.assertIn(lengths[-1], self.CANFD_LENGTHS, size)
+            # Zero bytes between the payload and the tail byte, no more than it takes to
+            # reach a valid length
+            self.assertEqual(data[:size], payload, size)
+            self.assertEqual(padding, bytearray(len(padding)), size)
+            shorter = max(n for n in self.CANFD_LENGTHS if n < lengths[-1])
+            self.assertGreater(lengths[-1] - len(padding), shorter, size)
+            if crc is not None:
+                # The transfer CRC covers the padding, as in libcanard
+                self.assertEqual(crc, crc16_from_bytes(payload + padding, initial=self.CRC_SEED), size)
+
+    def test_canfd_62_and_123_byte_log_messages(self):
+        # The last frame holds 62 bytes before its tail byte: 63 is not a CAN FD length
+        for source, text, lengths in (('s' * 20, 't' * 40, [64]), ('s' * 31, 't' * 90, [64, 64])):
+            message = uavcan.protocol.debug.LogMessage(source=source, text=text)
+            transfer = transport.Transfer(transfer_id=1, source_node_id=42, payload=message, canfd=True)
+            self.assertEqual(len(transfer.payload), len(source) + len(text) + 2)
+            self.assertEqual([len(f.bytes) for f in transfer.to_frames()], lengths)
+
+    def test_canfd_padded_transfers_decode_to_their_payload(self):
+        # A file read response takes 4 bytes plus its data on CAN FD
+        manager = transport.TransferManager()
+        for size in self.SIZES[4:]:
+            response = uavcan.protocol.file.Read.Response()
+            response.data = [(i * 7 + 1) & 0xFF for i in range(size - 4)]
+            sent = transport.Transfer(transfer_id=size % 32, source_node_id=42, dest_node_id=10, payload=response,
+                                      service_not_message=True, request_not_response=False, canfd=True)
+            self.assertEqual(len(sent.payload), size)
+            frames = sent.to_frames()
+            for frame in frames[:-1]:
+                self.assertIsNone(manager.receive_frame(frame))
+            received = transport.Transfer()
+            received.from_frames(manager.receive_frame(frames[-1]))
+            self.assertEqual(list(received.payload.data), list(response.data), size)
+
+    def test_classic_frames_are_not_padded(self):
+        for size in self.SIZES:
+            payload, lengths, crc, data = self.make_frames(size, canfd=False)
+            self.assertEqual(len(lengths), 1 if size <= 7 else (size + 2 + 6) // 7, size)
+            self.assertEqual(lengths[:-1], [8] * (len(lengths) - 1), size)
+            self.assertEqual(data, payload, size)
+            if crc is not None:
+                self.assertEqual(crc, crc16_from_bytes(payload, initial=self.CRC_SEED), size)
 
 
 if __name__ == '__main__':
