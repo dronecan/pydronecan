@@ -774,7 +774,9 @@ class Transfer(object):
             if total_len > frame_max:
                 # we will need more than one frame, so add crc length
                 total_len += 2
-            mod_len = total_len % (frame_max-1)
+            # length of the last frame, tail byte included: every frame before it carries
+            # frame_max-1 bytes and a tail byte, so this is 2 to frame_max, never 0
+            mod_len = (total_len - 2) % (frame_max-1) + 2
             rounded_length = datalength_roundup(mod_len)
             padlen = rounded_length - mod_len
             payload += bytearray([0]*padlen)
