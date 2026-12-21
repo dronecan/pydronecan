@@ -775,8 +775,14 @@ class Transfer(object):
                 # we will need more than one frame, so add crc length
                 total_len += 2
             mod_len = total_len % (frame_max-1)
-            rounded_length = datalength_roundup(mod_len)
-            padlen = rounded_length - mod_len
+            if mod_len == 0:
+                # A remainder of zero means the last frame would carry 63
+                # bytes including the tail byte, which is not a valid CAN FD
+                # frame length; pad it to the next valid length (64).
+                padlen = 1
+            else:
+                rounded_length = datalength_roundup(mod_len)
+                padlen = rounded_length - mod_len
             payload += bytearray([0]*padlen)
 
         remaining_payload = payload

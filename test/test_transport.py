@@ -649,3 +649,30 @@ class TestFloats(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCanFDPadding(unittest.TestCase):
+    VALID_CANFD_FRAME_LENGTHS = set(range(0, 9)) | {12, 16, 20, 24, 32, 48, 64}
+
+    def _make_transfer(self, payload_length):
+        t = transport.Transfer(transfer_id=1, source_node_id=42, canfd=True)
+        t.data_type_id = 1
+        t.data_type_crc = 0
+        t.payload = bytes([0xAA] * payload_length)
+        return t
+
+    def test_last_frame_is_a_valid_canfd_length(self):
+        for size in (8, 62, 63, 123, 186, 249):
+            frames = self._make_transfer(size).to_frames()
+            lengths = [len(f.bytes) for f in frames]
+            self.assertTrue(all(n in self.VALID_CANFD_FRAME_LENGTHS for n in lengths),
+                            (size, lengths))
+
+    def test_payload_62_pads_single_frame_to_64(self):
+        frames = self._make_transfer(62).to_frames()
+        self.assertEqual([len(f.bytes) for f in frames], [64])
+        self.assertEqual(frames[0].bytes[62], 0)
+
+    def test_payload_123_pads_last_frame_to_64(self):
+        frames = self._make_transfer(123).to_frames()
+        self.assertEqual([len(f.bytes) for f in frames], [64, 64])
