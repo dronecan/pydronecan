@@ -83,6 +83,36 @@ class HandlerExceptionHandling(unittest.TestCase):
         mock_cb.assert_any_call(ANY)
 
 
+class MalformedFrameHandling(unittest.TestCase):
+    def setUp(self):
+        dronecan.load_dsdl()
+        self.driver = Mock()
+
+    def test_truncated_frame_raises_transfer_error(self):
+        # NodeStatus (DTID 341) from node 101 with 1-byte payload instead of 7 bytes
+        frame = CANFrame((24 << 24) | (341 << 8) | 101, bytearray([0x01, 0xC0]), True)
+        self.driver.receive.side_effect = [frame, None]
+        node = Node(self.driver, node_id=100, catch_handler_exceptions=False)
+        with self.assertRaises(transport.TransferError):
+            node.spin(timeout=0)
+
+    def test_anonymous_service_request_is_ignored(self):
+        # GetNodeInfo request from source node ID 0 addressed to node 100
+        frame = CANFrame(0x0401E480, bytearray([0x87, 0xDA]), True)
+        self.driver.receive.side_effect = [frame, None]
+        node = Node(self.driver, node_id=100, catch_handler_exceptions=False)
+        node.spin(timeout=0)
+        self.driver.send.assert_not_called()
+
+    def test_out_of_range_union_tag_raises_transfer_error(self):
+        # param.GetSet (DTID 11) request with union tag 7 (out of range for 5 fields)
+        can_id = (16 << 24) | (11 << 16) | (1 << 15) | (100 << 8) | (1 << 7) | 42
+        frame = CANFrame(can_id, bytearray([0x00, 0x07, 0xC0]), True)
+        self.driver.receive.side_effect = [frame, None]
+        node = Node(self.driver, node_id=100, catch_handler_exceptions=False)
+        with self.assertRaises(transport.TransferError):
+            node.spin(timeout=0)
+
 
 if __name__ == '__main__':
     unittest.main()

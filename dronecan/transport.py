@@ -845,6 +845,9 @@ class Transfer(object):
 
         # For a multi-frame transfer, validate the CRC and frame indexes
         if len(frames) > 1:
+            if len(payload_bytes) < 2:
+                raise TransferError("Multi-frame transfer payload too short ({0} bytes) for CRC"
+                                    .format(len(payload_bytes)))
             transfer_crc = payload_bytes[0] + (payload_bytes[1] << 8)
             payload_bytes = payload_bytes[2:]
             crc = common.crc16_from_bytes(payload_bytes, initial=datatype.base_crc)
@@ -866,7 +869,11 @@ class Transfer(object):
                 tao = False
                 self.canfd = True
         # noinspection PyProtectedMember
-        self.payload._unpack(bits_from_bytes(payload_bytes), tao)
+        try:
+            self.payload._unpack(bits_from_bytes(payload_bytes), tao)
+        except (ValueError, IndexError) as ex:
+            raise TransferError("Failed to unpack payload for DTID {0}: {1}"
+                                .format(self.data_type_id, ex))
 
     @property
     def key(self):
