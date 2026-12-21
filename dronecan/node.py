@@ -332,6 +332,11 @@ class Node(Scheduler):
         transfer = transport.Transfer()
         transfer.from_frames(transfer_frames)
 
+        if transfer.service_not_message and transfer.source_node_id == 0:
+            logger.debug('Ignoring service transfer from anonymous node ID 0 (DTID %r)',
+                         transfer.data_type_id)
+            return
+
         self._transfer_hook_dispatcher.call_hooks(self._transfer_hook_dispatcher.TRANSFER_DIRECTION_INCOMING, transfer)
 
         if (transfer.service_not_message and not transfer.request_not_response) and \

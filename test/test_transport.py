@@ -647,5 +647,32 @@ class TestFloats(unittest.TestCase):
         self.assertEqual(str(a.value), '-inf')
 
 
+class TestMalformedTransfers(unittest.TestCase):
+    def test_truncated_payload_raises_transfer_error(self):
+        # NodeStatus (DTID 341) from node 101 with 1-byte payload instead of 7 bytes
+        can_id = (24 << 24) | (341 << 8) | 101
+        frame = transport.Frame(can_id, bytearray([0x01, 0xC0]))
+        t = transport.Transfer()
+        with self.assertRaises(transport.TransferError):
+            t.from_frames([frame])
+
+    def test_out_of_range_union_tag_raises_transfer_error(self):
+        # param.GetSet (DTID 11) request: 13-bit index (0) + 3-bit union tag (7, max valid is 4)
+        can_id = (16 << 24) | (11 << 16) | (1 << 15) | (100 << 8) | (1 << 7) | 42
+        frame = transport.Frame(can_id, bytearray([0x00, 0x07, 0xC0]))
+        t = transport.Transfer()
+        with self.assertRaises(transport.TransferError):
+            t.from_frames([frame])
+
+    def test_multiframe_short_payload_raises_transfer_error(self):
+        # Two-frame transfer with no payload bytes for the 2-byte CRC
+        can_id = (24 << 24) | (341 << 8) | 101
+        f1 = transport.Frame(can_id, bytearray([0x80]))
+        f2 = transport.Frame(can_id, bytearray([0x60]))
+        t = transport.Transfer()
+        with self.assertRaises(transport.TransferError):
+            t.from_frames([f1, f2])
+
+
 if __name__ == '__main__':
     unittest.main()
