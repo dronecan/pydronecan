@@ -220,14 +220,16 @@ class SocketCAN(AbstractDriver):
         return value - mono_to_real_offset
 
     def _writer_thread_loop(self):
-        while not self._writer_thread_should_stop:
+        while True:
             try:
                 frame = self._write_queue.get(timeout=0.1)
             except queue.Empty:
+                if self._writer_thread_should_stop:
+                    return
                 continue
 
             try:
-                while not self._writer_thread_should_stop:
+                while True:
                     try:
                         message_id = frame.id | (CAN_EFF_FLAG if frame.extended else 0)
                         if frame.canfd:
@@ -253,22 +255,29 @@ class SocketCAN(AbstractDriver):
                 self._write_feedback_queue.put(ex)
 
     def _check_write_feedback(self):
-        try:
-            item = self._write_feedback_queue.get_nowait()
-        except queue.Empty:
-            return
+        error = None
+        while True:
+            try:
+                item = self._write_feedback_queue.get_nowait()
+            except queue.Empty:
+                break
 
-        if isinstance(item, Exception):
-            raise item
+            if isinstance(item, Exception):
+                if error is None:
+                    error = item
+            elif isinstance(item, CANFrame):
+                self._tx_hook(item)
+            else:
+                if error is None:
+                    error = DriverError('Unexpected item in write feedback queue: %r' % item)
 
-        if isinstance(item, CANFrame):
-            self._tx_hook(item)
-        else:
-            raise DriverError('Unexpected item in write feedback queue: %r' % item)
+        if error is not None:
+            raise error
 
     def close(self):
         self._writer_thread_should_stop = True
         self._writer_thread.join()
+        self._check_write_feedback()
         self.socket.close()
 
     def receive(self, timeout=None):
