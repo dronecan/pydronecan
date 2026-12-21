@@ -103,15 +103,23 @@ class AbstractDriver(object):
     def __init__(self):
         self._io_hooks = []
 
-    def add_io_hook(self, hook):
+    def add_io_hook(self, hook, catch_exceptions=True):
         """
         Args:
             hook:   This hook will be invoked for every incoming and outgoing CAN frame.
                     Hook arguments: (direction, frame)
                     See FRAME_DIRECTION_*, CANFrame.
+            catch_exceptions: If true, exceptions raised by the hook are caught and logged.
+                              If false, they propagate out of send()/receive() and Node.spin().
         """
         def proxy(*args):
-            hook(*args)
+            if catch_exceptions:
+                try:
+                    hook(*args)
+                except Exception as ex:
+                    logger.error('Uncaught exception from CAN IO hook: %r', ex, exc_info=True)
+            else:
+                hook(*args)
 
         self._io_hooks.append(proxy)
 
@@ -119,10 +127,7 @@ class AbstractDriver(object):
 
     def _call_io_hooks(self, direction, frame):
         for h in self._io_hooks:
-            try:
-                h(direction, frame)
-            except Exception as ex:
-                logger.error('Uncaught exception from CAN IO hook: %r', ex, exc_info=True)
+            h(direction, frame)
 
     def _tx_hook(self, frame):
         self._call_io_hooks(self.FRAME_DIRECTION_OUTGOING, frame)
