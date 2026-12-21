@@ -100,7 +100,7 @@ def main():
     try:
         node.spin()
     except KeyboardInterrupt:
-        tcp_server_loop.join()
+        tcp_server_loop_thread.join()
         if connection:
             connection.close()
 
