@@ -8,6 +8,8 @@
 #
 
 from __future__ import division, absolute_import, print_function, unicode_literals
+import ast
+import operator
 import os
 import re
 from logging import getLogger
@@ -742,16 +744,31 @@ def bitlen_to_bytelen(x):
     return int((x + 7) / 8)
 
 
+_BINOPS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+    ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+    ast.BitOr: operator.or_, ast.BitAnd: operator.and_, ast.BitXor: operator.xor,
+}
+_UNOPS = {ast.UAdd: operator.pos, ast.USub: operator.neg, ast.Invert: operator.invert}
+_NAMES = {'true': 1, 'false': 0}
+
+
+def _eval_node(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in _NAMES:
+        return _NAMES[node.id]
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNOPS:
+        return _UNOPS[type(node.op)](_eval_node(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
+        return _BINOPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+    raise ValueError('unsupported syntax in constant expression')
+
+
 def evaluate_expression(expression):
     try:
-        env = {
-            'locals': None,
-            'globals': None,
-            '__builtins__': None,
-            'true': 1,
-            'false': 0
-        }
-        return eval(expression, env)
+        return _eval_node(ast.parse(expression, mode='eval').body)
     except Exception as ex:
         error('Cannot evaluate expression: %s', str(ex))
 
