@@ -5,16 +5,21 @@ this can be used to bridge a hardware device with SLCAN to a SITL vcan0 environm
 '''
 
 import dronecan
+import multiprocessing
+import os
+import queue
 import time
 import sys
 import threading
 from argparse import ArgumentParser
+from functools import partial
 
 
 class BridgeThread(object):
-    def __init__(self, d, drivers, filter_nodeid, name):
+    def __init__(self, d, drivers, filter_nodeid, name, unwarned):
         self.d = d
         self.drivers = drivers
+        self.unwarned = unwarned
         self.count = 0
         self.filter_nodeid = filter_nodeid
         if self.filter_nodeid:
@@ -25,10 +30,7 @@ class BridgeThread(object):
 
     def loop(self):
         while True:
-            try:
-                frame = self.d.receive(timeout=0.1)
-            except dronecan.driver.common.TransferError:
-                continue
+            frame = self.d.receive(timeout=0.1)
             if not frame:
                 continue
             if self.filter_nodeid is not None:
@@ -41,8 +43,33 @@ class BridgeThread(object):
                     continue
                 try:
                     d.send_frame(frame)
-                except dronecan.driver.common.TxQueueFullError:
-                    pass
+                except (dronecan.driver.common.DriverError, queue.Full) as ex:
+                    _warn_drop(self.unwarned, d, ex)
+
+
+def _warn_drop(unwarned, driver, ex):
+    port = unwarned.pop(driver, None)
+    if port is None:
+        return
+    if isinstance(ex, (dronecan.driver.common.TxQueueFullError, queue.Full)):
+        reason = "transmit queue full"
+    else:
+        reason = str(ex) or type(ex).__name__
+    print("Warning: %s dropped a frame (%s)" % (port, reason), file=sys.stderr)
+
+
+def _check_workers(threads, drivers):
+    # mcast and mavcan don't report the death of their IO process
+    workers = [t.thd for t in threads] + [d.proc for d in drivers if hasattr(d, 'proc')]
+    if not all(w.is_alive() for w in workers):
+        print("Interface failed, exiting")
+        sys.stdout.flush()
+        # A normal exit can block on frames queued for a dead IO process.
+        # Stop the other IO processes before bypassing daemon cleanup.
+        for child in multiprocessing.active_children():
+            if child.daemon:
+                child.terminate()
+        os._exit(1)
 
 
 def main():
@@ -59,10 +86,15 @@ def main():
         sys.exit(1)
 
     drivers = []
+    # All sources and asynchronous writers share one warning per destination.
+    unwarned = {}
+    warn = partial(_warn_drop, unwarned)
 
     for p in args.ports:
         try:
-            drivers.append(dronecan.driver.make_driver(p, bitrate=args.bitrate))
+            d = dronecan.driver.make_driver(p, bitrate=args.bitrate, on_unsupported_canfd=warn)
+            drivers.append(d)
+            unwarned[d] = p
         except Exception as ex:
             print("Unable to connect to %s - %s" % (p, ex))
             sys.exit(1)
@@ -71,7 +103,7 @@ def main():
     threads = []
     for i in range(len(drivers)):
         d = drivers[i]
-        threads.append(BridgeThread(d, drivers, args.filter_nodeid, "d%u" % i))
+        threads.append(BridgeThread(d, drivers, args.filter_nodeid, "d%u" % i, unwarned))
 
     last_print = time.time()
 
@@ -80,9 +112,10 @@ def main():
     try:
         while True:
             time.sleep(1)
+            _check_workers(threads, drivers)
             now = time.time()
             dt = now - last_print
-            c = [ t.count for t in threads ]
+            c = [t.count for t in threads]
             rates = []
             for i in range(len(drivers)):
                 dcount = c[i] - last_c[i]
