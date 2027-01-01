@@ -50,6 +50,9 @@ def make_driver(device_name, **kwargs):
         if not have_mavcan:
             raise DriverError('MAVCAN is not available, ensure pymavlink is installed')
         return MAVCAN(device_name[7:], **kwargs)
+    elif device_name.startswith("dpc20:"):
+        from .dpc20 import DPC20
+        return DPC20(device_name[6:], **kwargs)
     elif device_name.startswith("slcan:"):
         return SLCAN(device_name[6:], **kwargs)
     elif device_name.startswith("mcast:"):
