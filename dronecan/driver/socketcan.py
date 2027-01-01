@@ -183,10 +183,11 @@ class SocketCAN(AbstractDriver):
     TIMEVAL_FORMAT = '@LL'
     TX_QUEUE_SIZE = 1000
 
-    def __init__(self, interface, **_extras):
+    def __init__(self, interface, on_unsupported_canfd=None, **_extras):
         super(SocketCAN, self).__init__()
 
         self.socket = get_socket(interface)
+        self._on_unsupported_canfd = on_unsupported_canfd
 
         self._poll_rx = select.poll()
         self._poll_rx.register(self.socket.fileno(), select.POLLIN | select.POLLPRI | select.POLLERR)
@@ -243,6 +244,11 @@ class SocketCAN(AbstractDriver):
                         frame.ts_real = time.time()
                         self._write_feedback_queue.put(frame)
                     except OSError as ex:
+                        # Feedback can surface on an unrelated send or receive.
+                        if (self._on_unsupported_canfd and frame.canfd and
+                                ex.errno in (errno.EINVAL, errno.EMSGSIZE, errno.EOPNOTSUPP)):
+                            self._on_unsupported_canfd(self, DriverError('CAN FD write rejected: %s' % ex))
+                            break
                         if ex.errno == errno.ENOBUFS:
                             time.sleep(0.0002)
                         else:
